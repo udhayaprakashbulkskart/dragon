@@ -29,7 +29,8 @@ Run the tests with `npm test`. They use in-memory Postgres and cover quote math,
    | --- | --- |
    | `DATABASE_URL` | Neon pooled connection string |
    | `MERCHANT_EMAIL` | Your login email |
-   | `MERCHANT_PASSWORD` | A long passphrase. Required on Vercel. |
+   | `MERCHANT_PASSWORD` | A long passphrase. Required on Vercel unless `LOGIN_REQUIRED=false`. |
+   | `LOGIN_REQUIRED` | `false` for single-user use with no sign-in page (see Configuration). Leave unset to keep sign-in. |
    | `CRON_SECRET` | A random string, for example `openssl rand -hex 32` |
    | `SANDBOX_DELAY_MS` | `0` for instant sandbox settlement |
 
@@ -54,7 +55,7 @@ Run the tests with `npm test`. They use in-memory Postgres and cover quote math,
 | Withdrawal | Debits INR and records the request in one transaction. The merchant row is locked for the duration, so concurrent requests cannot overdraw. Requires an `idempotencyKey`, so a retried request cannot double-debit. A quote can be redeemed only once. |
 | Settlement | Queued withdrawals are claimed atomically and sent through the provider. On failure the INR is refunded in the same transaction that marks the withdrawal failed. |
 | Address checks | Tron addresses are verified with the Base58Check checksum. EVM addresses are checked for format and non-zero value only (see [Limitations](#limitations)). |
-| Auth | Email and password (scrypt). Server-side sessions with hashed tokens, HttpOnly SameSite=Strict cookies, 12-hour expiry. Sign-in is locked for 15 minutes after 10 failures per IP and email. |
+| Auth | Email and password (scrypt). Server-side sessions with hashed tokens, HttpOnly SameSite=Strict cookies, 12-hour expiry. Sign-in is locked for 15 minutes after 10 failures per IP and email. Set `LOGIN_REQUIRED=false` to skip sign-in entirely (single-user use). |
 
 ## Live rate sources
 
@@ -108,7 +109,8 @@ Set these as environment variables, or in `.env` locally. Only `DATABASE_URL` is
 | `DATABASE_URL` | none (required) | Postgres URL. Neon pooled URL, or `memory://` for a throwaway local database. |
 | `PORT` | `3000` | HTTP port for local runs |
 | `MERCHANT_EMAIL` | `merchant@example.com` | Login email |
-| `MERCHANT_PASSWORD` | generated once locally | Becomes the password on every start. Required on Vercel. |
+| `MERCHANT_PASSWORD` | generated once locally | Becomes the password on every start. Required on Vercel unless `LOGIN_REQUIRED=false`. |
+| `LOGIN_REQUIRED` | `true` | `false` removes the sign-in page. Every request then acts as `MERCHANT_EMAIL`. Anyone who can reach the URL can use the dashboard, so keep the deployment behind Vercel Deployment Protection or another gate. |
 | `CRON_SECRET` | none | Bearer secret for `/api/cron/process`. The cron route refuses every call without it. |
 | `COOKIE_SECURE` | `true` on Vercel, else `false` | Secure flag on the session cookie |
 | `INLINE_WORKER` | `true` on Vercel, else `false` | Settle queued withdrawals inside the creating request |

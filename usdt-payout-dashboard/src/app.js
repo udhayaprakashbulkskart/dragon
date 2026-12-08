@@ -35,7 +35,7 @@ export function buildApp({ config, rates, provider, db, now = () => Date.now() }
   const auth = createAuth({ db, now });
   const payouts = createPayoutService({ db, config, rates, provider, now });
   const limiter = createLoginLimiter({ db, now });
-  const ctx = { config, rates, provider, auth, payouts, limiter };
+  const ctx = { config, rates, provider, db, auth, payouts, limiter };
 
   async function handler(req, res) {
     try {
@@ -54,15 +54,18 @@ async function handleApi(req, res, url, ctx) {
   const route = `${req.method} ${url.pathname}`;
 
   if (route === 'GET /api/config') return sendJson(res, 200, publicConfig(ctx));
-  if (route === 'POST /api/auth/login') return login(req, res, ctx);
+  if (route === 'POST /api/auth/login') {
+    if (!ctx.config.loginRequired) throw new AppError(404, 'login_disabled', 'Sign-in is turned off for this deployment');
+    return login(req, res, ctx);
+  }
 
   const token = readCookie(req, SESSION_COOKIE);
-  const merchant = await ctx.auth.merchantFromToken(token);
+  const merchant = await currentMerchant(ctx, token);
   if (!merchant) throw new AppError(401, 'unauthenticated', 'Please sign in to continue');
 
   switch (route) {
     case 'POST /api/auth/logout':
-      await ctx.auth.destroySession(token);
+      if (ctx.config.loginRequired) await ctx.auth.destroySession(token);
       return sendJson(res, 200, { ok: true }, { 'set-cookie': clearCookie(ctx.config.cookieSecure) });
 
     case 'GET /api/auth/me':
@@ -110,8 +113,21 @@ async function handleApi(req, res, url, ctx) {
   }
 }
 
+/**
+ * With login on, the session cookie identifies the merchant. With LOGIN_REQUIRED=false every request acts as the
+ * configured merchant, so there is no sign-in step.
+ */
+async function currentMerchant(ctx, token) {
+  if (ctx.config.loginRequired) return ctx.auth.merchantFromToken(token);
+  const [row] = await ctx.db.query('SELECT id, email FROM merchants WHERE email = $1', [
+    normalizeEmail(ctx.config.merchantEmail),
+  ]);
+  return row ?? null;
+}
+
 function publicConfig({ config, provider }) {
   return {
+    loginRequired: config.loginRequired,
     sandbox: provider.name === 'sandbox',
     networks: Object.values(NETWORKS).map((n) => ({
       id: n.id,

@@ -32,6 +32,9 @@ export function loadConfig(env = process.env) {
     databaseUrl,
     merchantEmail: String(env.MERCHANT_EMAIL || 'merchant@example.com').trim(),
     merchantPassword: env.MERCHANT_PASSWORD || null,
+    // Set LOGIN_REQUIRED=false for a single-user deployment with no sign-in step. The dashboard is then open to
+    // anyone who can reach it, so protect the URL another way (on Vercel, Deployment Protection).
+    loginRequired: readBool(env, 'LOGIN_REQUIRED', true),
     cookieSecure: readBool(env, 'COOKIE_SECURE', serverless),
     inlineWorker: readBool(env, 'INLINE_WORKER', serverless),
     markupBps: readNumber(env, 'FX_MARKUP_BPS', 50),

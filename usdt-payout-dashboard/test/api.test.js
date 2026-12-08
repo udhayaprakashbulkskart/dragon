@@ -11,12 +11,13 @@ import { TRON_ADDRESS } from './helpers.js';
 const PASSWORD = 'correct-horse-battery';
 const EMAIL = 'ops@example.com';
 
-async function start() {
+async function start(overrides = {}) {
   const config = loadConfig({
     DATABASE_URL: 'memory://',
     MERCHANT_EMAIL: EMAIL,
     MERCHANT_PASSWORD: PASSWORD,
     SANDBOX_DELAY_MS: '0',
+    ...overrides,
   });
   const rates = {
     getRate: async () => ({ rate: 84, source: 'test-feed', label: 'Test feed', fetchedAt: Date.now(), stale: false }),
@@ -120,6 +121,21 @@ test('serves the dashboard with security headers and does not serve files outsid
 
   const traversal = await fetch(`${base}/..%2Fpackage.json`);
   assert.equal(traversal.status, 404);
+});
+
+test('with LOGIN_REQUIRED=false the configured merchant is used without signing in', async (t) => {
+  const { base, close } = await start({ LOGIN_REQUIRED: 'false' });
+  t.after(close);
+
+  const config = await (await fetch(`${base}/api/config`)).json();
+  assert.equal(config.loginRequired, false);
+
+  const me = await fetch(`${base}/api/auth/me`);
+  assert.equal(me.status, 200);
+  assert.equal((await me.json()).merchant.email, EMAIL);
+
+  assert.equal((await fetch(`${base}/api/summary`)).status, 200);
+  assert.equal((await postJson(`${base}/api/auth/login`, { email: EMAIL, password: PASSWORD })).status, 404);
 });
 
 test('exposes public config without authentication', async (t) => {

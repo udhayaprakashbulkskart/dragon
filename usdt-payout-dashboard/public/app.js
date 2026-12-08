@@ -517,6 +517,7 @@
     setText('ttl-1', String(state.config.quoteTtlSeconds));
     $('sandbox-banner').hidden = !state.config.sandbox;
     $('topup-btn').hidden = !state.config.sandbox;
+    $('logout-btn').hidden = !state.config.loginRequired;
     renderNetworks();
     renderChips();
     updateAddressHint();

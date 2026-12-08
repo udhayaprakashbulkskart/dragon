@@ -11,7 +11,7 @@ import { createRateService } from './rates.js';
  */
 export async function createRuntime(env = process.env, overrides = {}) {
   const config = overrides.config ?? loadConfig(env);
-  if (config.serverless && !config.merchantPassword) {
+  if (config.serverless && config.loginRequired && !config.merchantPassword) {
     throw new Error('MERCHANT_PASSWORD must be set in the Vercel project settings.');
   }
 
