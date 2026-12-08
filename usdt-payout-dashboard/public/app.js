@@ -469,7 +469,7 @@
 
   async function topUp() {
     try {
-      await api('POST', '/api/sandbox/topup', { amountInr: 10000 });
+      await api('POST', '/api/topup', { amountInr: 10000 });
       toast('Added ₹10,000 to the sandbox balance');
       await refreshLists();
     } catch (err) {
@@ -486,7 +486,7 @@
     setError('login-error', '');
     submit.disabled = true;
     try {
-      const { merchant } = await api('POST', '/api/auth/login', {
+      const { merchant } = await api('POST', '/api/login', {
         email: form.email.value.trim(),
         password: form.password.value,
       });
@@ -502,7 +502,7 @@
 
   async function logout() {
     try {
-      await api('POST', '/api/auth/logout', {});
+      await api('POST', '/api/logout', {});
     } catch {
       // The session is dropped locally either way.
     }
@@ -534,7 +534,7 @@
       return;
     }
     try {
-      const { merchant } = await api('GET', '/api/auth/me');
+      const { merchant } = await api('GET', '/api/me');
       showApp(merchant);
     } catch {
       showLogin();

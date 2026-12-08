@@ -54,7 +54,7 @@ async function handleApi(req, res, url, ctx) {
   const route = `${req.method} ${url.pathname}`;
 
   if (route === 'GET /api/config') return sendJson(res, 200, publicConfig(ctx));
-  if (route === 'POST /api/auth/login') {
+  if (route === 'POST /api/login') {
     if (!ctx.config.loginRequired) throw new AppError(404, 'login_disabled', 'Sign-in is turned off for this deployment');
     return login(req, res, ctx);
   }
@@ -64,11 +64,11 @@ async function handleApi(req, res, url, ctx) {
   if (!merchant) throw new AppError(401, 'unauthenticated', 'Please sign in to continue');
 
   switch (route) {
-    case 'POST /api/auth/logout':
+    case 'POST /api/logout':
       if (ctx.config.loginRequired) await ctx.auth.destroySession(token);
       return sendJson(res, 200, { ok: true }, { 'set-cookie': clearCookie(ctx.config.cookieSecure) });
 
-    case 'GET /api/auth/me':
+    case 'GET /api/me':
       return sendJson(res, 200, { merchant: { email: merchant.email } });
 
     case 'GET /api/summary':
@@ -105,7 +105,7 @@ async function handleApi(req, res, url, ctx) {
     case 'GET /api/ledger':
       return sendJson(res, 200, { entries: await ctx.payouts.listLedger(merchant.id) });
 
-    case 'POST /api/sandbox/topup':
+    case 'POST /api/topup':
       return sendJson(res, 200, await ctx.payouts.topUp(merchant.id, await readJson(req)));
 
     default:

@@ -81,21 +81,21 @@ Example at a market rate of ₹84.10, spread 50 bps, TRC20 fee 1 USDT: ₹10,000
 
 ## API
 
-All `/api/*` routes except `GET /api/config`, `POST /api/auth/login` and the cron route need the session cookie. Request bodies must be `application/json`. This blocks cross-site form posts (CSRF) without a CORS preflight.
+All `/api/*` routes except `GET /api/config`, `POST /api/login` and the cron route need the session cookie. Request bodies must be `application/json`. This blocks cross-site form posts (CSRF) without a CORS preflight.
 
 | Method and path | Purpose |
 | --- | --- |
 | `GET /api/config` | Networks, fees, limits, sandbox flag. Public. |
-| `POST /api/auth/login` | `{ email, password }` → sets session cookie |
-| `POST /api/auth/logout` | Ends the session |
-| `GET /api/auth/me` | Current merchant |
+| `POST /api/login` | `{ email, password }` → sets session cookie |
+| `POST /api/logout` | Ends the session |
+| `GET /api/me` | Current merchant |
 | `GET /api/summary` | Balance, settled USDT, in-progress count |
 | `GET /api/rate` | Current INR per USDT and its source |
 | `POST /api/quotes` | `{ amountInr, network }` → quote with `id` and `expiresAt` |
 | `POST /api/withdrawals` | `{ quoteId, address, idempotencyKey }` → `201` new, `200` replayed |
 | `GET /api/withdrawals` | Latest 50 withdrawals |
 | `GET /api/ledger` | Latest 50 ledger entries |
-| `POST /api/sandbox/topup` | `{ amountInr }`. Sandbox provider only. |
+| `POST /api/topup` | `{ amountInr }`. Sandbox provider only. |
 | `GET /api/cron/process` | Settles queued withdrawals. Vercel Cron only: needs `Authorization: Bearer $CRON_SECRET`. |
 
 Errors are `{ "error": { "code", "message" } }`. Common codes: `invalid_amount`, `amount_out_of_range`, `below_minimum`, `insufficient_balance` (422), `invalid_address`, `quote_expired` (410), `quote_already_used` (409), `rate_unavailable` (503), `too_many_attempts` (429).

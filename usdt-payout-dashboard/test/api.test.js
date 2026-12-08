@@ -54,7 +54,7 @@ test('signs in, tops up, quotes, withdraws, and tracks settlement over HTTP', as
 
   assert.equal((await fetch(`${base}/api/summary`)).status, 401);
 
-  const login = await postJson(`${base}/api/auth/login`, { email: EMAIL.toUpperCase(), password: PASSWORD });
+  const login = await postJson(`${base}/api/login`, { email: EMAIL.toUpperCase(), password: PASSWORD });
   assert.equal(login.status, 200);
   const cookie = login.headers.get('set-cookie').split(';')[0];
   assert.match(cookie, /^sid=/);
@@ -65,7 +65,7 @@ test('signs in, tops up, quotes, withdraws, and tracks settlement over HTTP', as
       headers: { cookie, 'content-type': 'application/json', ...(init.headers ?? {}) },
     });
 
-  assert.equal((await authed('/api/sandbox/topup', { method: 'POST', body: JSON.stringify({ amountInr: 50_000 }) })).status, 200);
+  assert.equal((await authed('/api/topup', { method: 'POST', body: JSON.stringify({ amountInr: 50_000 }) })).status, 200);
 
   const quoteRes = await authed('/api/quotes', { method: 'POST', body: JSON.stringify({ amountInr: 10_000, network: 'TRC20' }) });
   assert.equal(quoteRes.status, 201);
@@ -95,7 +95,7 @@ test('signs in, tops up, quotes, withdraws, and tracks settlement over HTTP', as
   });
   assert.equal(bad.status, 415);
 
-  await authed('/api/auth/logout', { method: 'POST', body: JSON.stringify({}) });
+  await authed('/api/logout', { method: 'POST', body: JSON.stringify({}) });
   assert.equal((await authed('/api/summary')).status, 401);
 });
 
@@ -104,9 +104,9 @@ test('blocks sign-in after repeated failed attempts', async (t) => {
   t.after(close);
 
   for (let i = 0; i < 10; i += 1) {
-    assert.equal((await postJson(`${base}/api/auth/login`, { email: EMAIL, password: 'wrong' })).status, 401);
+    assert.equal((await postJson(`${base}/api/login`, { email: EMAIL, password: 'wrong' })).status, 401);
   }
-  assert.equal((await postJson(`${base}/api/auth/login`, { email: EMAIL, password: PASSWORD })).status, 429);
+  assert.equal((await postJson(`${base}/api/login`, { email: EMAIL, password: PASSWORD })).status, 429);
 });
 
 test('serves the dashboard with security headers and does not serve files outside public/', async (t) => {
@@ -130,12 +130,12 @@ test('with LOGIN_REQUIRED=false the configured merchant is used without signing 
   const config = await (await fetch(`${base}/api/config`)).json();
   assert.equal(config.loginRequired, false);
 
-  const me = await fetch(`${base}/api/auth/me`);
+  const me = await fetch(`${base}/api/me`);
   assert.equal(me.status, 200);
   assert.equal((await me.json()).merchant.email, EMAIL);
 
   assert.equal((await fetch(`${base}/api/summary`)).status, 200);
-  assert.equal((await postJson(`${base}/api/auth/login`, { email: EMAIL, password: PASSWORD })).status, 404);
+  assert.equal((await postJson(`${base}/api/login`, { email: EMAIL, password: PASSWORD })).status, 404);
 });
 
 test('exposes public config without authentication', async (t) => {
