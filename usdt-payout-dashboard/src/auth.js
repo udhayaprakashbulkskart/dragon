@@ -26,88 +26,113 @@ export function verifyPassword(password, stored) {
 }
 
 const sha256Hex = (value) => createHash('sha256').update(value).digest('hex');
+const firstRow = (rows) => rows[0] ?? null;
 
-/** Merchant accounts and server-side sessions. Session tokens are stored hashed. */
+let decoyHash = null;
+/** Lets an unknown email cost the same scrypt time as a known one, so timing does not reveal which emails exist. */
+function decoy() {
+  decoyHash ??= hashPassword(randomBytes(16).toString('hex'));
+  return decoyHash;
+}
+
+/** Merchant accounts and server-side sessions. Session tokens are stored hashed. All state lives in Postgres. */
 export function createAuth({ db, now = () => Date.now(), sessionTtlMs = SESSION_TTL_MS }) {
   return {
-    /** Creates the merchant on first run. When a password is supplied it becomes the password on every start. */
-    ensureMerchant({ email, password }) {
+    /**
+     * Creates the merchant on first run. When a password is supplied it becomes the password on every start,
+     * but only when it differs from the stored hash, so warm starts do not write.
+     */
+    async ensureMerchant({ email, password }) {
       const normalized = normalizeEmail(email);
       if (!normalized) throw new Error('MERCHANT_EMAIL is required');
-      const existing = db.prepare('SELECT id FROM merchants WHERE email = ?').get(normalized);
+
+      const existing = firstRow(
+        await db.query('SELECT id, password_hash FROM merchants WHERE email = $1', [normalized]),
+      );
       if (existing) {
-        if (password) {
-          db.prepare('UPDATE merchants SET password_hash = ? WHERE id = ?').run(hashPassword(password), existing.id);
+        if (password && !verifyPassword(password, existing.password_hash)) {
+          await db.query('UPDATE merchants SET password_hash = $1 WHERE id = $2', [
+            hashPassword(password),
+            existing.id,
+          ]);
         }
         return { created: false, generatedPassword: null };
       }
+
       const chosen = password || randomBytes(12).toString('base64url');
-      db.prepare('INSERT INTO merchants (email, password_hash, created_at) VALUES (?, ?, ?)').run(
-        normalized,
-        hashPassword(chosen),
-        now(),
+      const inserted = await db.query(
+        'INSERT INTO merchants (email, password_hash, created_at) VALUES ($1, $2, $3) ON CONFLICT (email) DO NOTHING RETURNING id',
+        [normalized, hashPassword(chosen), now()],
       );
+      if (inserted.length === 0) return { created: false, generatedPassword: null };
       return { created: true, generatedPassword: password ? null : chosen };
     },
 
-    authenticate(email, password) {
-      const row = db.prepare('SELECT id, email, password_hash FROM merchants WHERE email = ?').get(normalizeEmail(email));
-      if (!row || !verifyPassword(password, row.password_hash)) return null;
-      return { id: row.id, email: row.email };
+    async authenticate(email, password) {
+      const row = firstRow(
+        await db.query('SELECT id, email, password_hash FROM merchants WHERE email = $1', [normalizeEmail(email)]),
+      );
+      if (!row) {
+        verifyPassword(password, decoy());
+        return null;
+      }
+      return verifyPassword(password, row.password_hash) ? { id: row.id, email: row.email } : null;
     },
 
-    createSession(merchantId) {
+    async createSession(merchantId) {
       const token = randomBytes(32).toString('base64url');
       const ts = now();
-      db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(ts);
-      db.prepare('INSERT INTO sessions (token_hash, merchant_id, expires_at) VALUES (?, ?, ?)').run(
+      await db.query('DELETE FROM sessions WHERE expires_at <= $1', [ts]);
+      await db.query('INSERT INTO sessions (token_hash, merchant_id, expires_at) VALUES ($1, $2, $3)', [
         sha256Hex(token),
         merchantId,
         ts + sessionTtlMs,
-      );
+      ]);
       return { token, ttlSeconds: Math.floor(sessionTtlMs / 1000) };
     },
 
-    merchantFromToken(token) {
+    async merchantFromToken(token) {
       if (!token) return null;
-      return (
-        db
-          .prepare(
-            'SELECT m.id, m.email FROM sessions s JOIN merchants m ON m.id = s.merchant_id WHERE s.token_hash = ? AND s.expires_at > ?',
-          )
-          .get(sha256Hex(token), now()) ?? null
+      return firstRow(
+        await db.query(
+          'SELECT m.id, m.email FROM sessions s JOIN merchants m ON m.id = s.merchant_id WHERE s.token_hash = $1 AND s.expires_at > $2',
+          [sha256Hex(token), now()],
+        ),
       );
     },
 
-    destroySession(token) {
-      if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha256Hex(token));
+    async destroySession(token) {
+      if (token) await db.query('DELETE FROM sessions WHERE token_hash = $1', [sha256Hex(token)]);
     },
   };
 }
 
-/** Counts failed sign-ins per key (client IP + email) and blocks the key after `max` failures in `windowMs`. */
-export function createLoginLimiter({ max = 10, windowMs = 15 * 60_000, now = () => Date.now() } = {}) {
-  const buckets = new Map();
-
-  function live(key) {
-    const bucket = buckets.get(key);
-    if (bucket && bucket.resetAt > now()) return bucket;
-    buckets.delete(key);
-    return null;
-  }
-
+/**
+ * Counts failed sign-ins per key (client IP + email) and blocks the key after `max` failures inside `windowMs`.
+ * Counters live in Postgres, so every serverless instance sees the same state.
+ */
+export function createLoginLimiter({ db, max = 10, windowMs = 15 * 60_000, now = () => Date.now() }) {
   return {
-    allowed(key) {
-      const bucket = live(key);
-      return !bucket || bucket.count < max;
+    async allowed(key) {
+      const row = firstRow(await db.query('SELECT failures, reset_at FROM login_failures WHERE key = $1', [key]));
+      if (!row || row.reset_at <= now()) return true;
+      return row.failures < max;
     },
-    recordFailure(key) {
-      const bucket = live(key) ?? { count: 0, resetAt: now() + windowMs };
-      bucket.count += 1;
-      buckets.set(key, bucket);
+
+    async recordFailure(key) {
+      const ts = now();
+      await db.query('DELETE FROM login_failures WHERE reset_at <= $1', [ts]);
+      await db.query(
+        `INSERT INTO login_failures (key, failures, reset_at) VALUES ($1, 1, $2)
+         ON CONFLICT (key) DO UPDATE SET
+           failures = CASE WHEN login_failures.reset_at > $3 THEN login_failures.failures + 1 ELSE 1 END,
+           reset_at = CASE WHEN login_failures.reset_at > $3 THEN login_failures.reset_at ELSE $2 END`,
+        [key, ts + windowMs, ts],
+      );
     },
-    reset(key) {
-      buckets.delete(key);
+
+    async reset(key) {
+      await db.query('DELETE FROM login_failures WHERE key = $1', [key]);
     },
   };
 }

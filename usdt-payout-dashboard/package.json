@@ -2,14 +2,20 @@
   "name": "usdt-payout-dashboard",
   "version": "1.0.0",
   "private": true,
-  "description": "Merchant dashboard for INR to USDT withdrawals: live rate quotes, wallet address validation, idempotent withdrawals and an append-only ledger.",
+  "description": "Merchant dashboard for INR to USDT withdrawals: live rate quotes, wallet address validation, idempotent withdrawals and an append-only ledger. Postgres (Neon) and Vercel.",
   "type": "module",
   "engines": {
     "node": ">=22.13.0"
   },
   "scripts": {
-    "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/server.js",
+    "start": "node --env-file-if-exists=.env src/server.js",
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js"
   },
-  "license": "UNLICENSED"
+  "license": "UNLICENSED",
+  "dependencies": {
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.2.17"
+  }
 }

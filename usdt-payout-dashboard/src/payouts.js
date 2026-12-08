@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { tx } from './db.js';
 import { AppError, badRequest } from './errors.js';
 import { computeQuote, formatInr, formatUsdt, MICRO_PER_USDT, rupeesToPaise } from './money.js';
 import { NETWORKS, validateAddress } from './networks.js';
@@ -8,7 +7,7 @@ const MAX_TOPUP_INR = 10_000_000;
 const IDEMPOTENCY_KEY_LENGTH = { min: 8, max: 100 };
 
 const iso = (ms) => new Date(ms).toISOString();
-const isUniqueViolation = (err) => /UNIQUE constraint failed/.test(err?.message ?? '');
+const firstRow = (rows) => rows[0] ?? null;
 
 function serializeQuote(q) {
   return {
@@ -60,50 +59,72 @@ function serializeLedger(e) {
   };
 }
 
+/**
+ * Payout logic on top of Postgres. Every money movement runs in a transaction.
+ * The ledger is append-only, and a merchant's balance is the sum of its ledger rows.
+ */
 export function createPayoutService({ db, config, rates, provider, now = () => Date.now() }) {
-  const balanceOf = (merchantId) =>
-    db.prepare('SELECT COALESCE(SUM(amount_paise), 0) AS balance FROM ledger WHERE merchant_id = ?').get(merchantId)
-      .balance;
-
-  const findByKey = (merchantId, key) =>
-    db.prepare('SELECT * FROM withdrawals WHERE merchant_id = ? AND idempotency_key = ?').get(merchantId, key);
+  // `q` is either the database or an open transaction. Both expose query(text, params).
+  // SUM over BIGINT yields NUMERIC, which pg returns as a string, so cast back to BIGINT.
+  const balanceOf = async (q, merchantId) =>
+    Number(
+      firstRow(
+        await q.query(
+          'SELECT COALESCE(SUM(amount_paise), 0)::bigint AS balance FROM ledger WHERE merchant_id = $1',
+          [merchantId],
+        ),
+      ).balance,
+    );
 
   /** Marks a processing withdrawal failed and credits the INR back, in one transaction. */
-  function failAndRefund(w, reason) {
-    tx(db, () => {
-      const res = db
-        .prepare(
-          "UPDATE withdrawals SET status = 'failed', failure_reason = ?, updated_at = ? WHERE id = ? AND status = 'processing'",
-        )
-        .run(String(reason).slice(0, 300), now(), w.id);
-      if (res.changes !== 1) return;
-      db.prepare(
-        "INSERT INTO ledger (merchant_id, kind, amount_paise, withdrawal_id, memo, created_at) VALUES (?, 'withdrawal_refund', ?, ?, 'Refund for failed USDT withdrawal', ?)",
-      ).run(w.merchant_id, w.inr_paise, w.id, now());
+  async function failAndRefund(w, reason) {
+    await db.transaction(async (tx) => {
+      const failed = await tx.query(
+        `UPDATE withdrawals SET status = 'failed', failure_reason = $1, updated_at = $2
+         WHERE id = $3 AND status = 'processing' RETURNING id`,
+        [String(reason).slice(0, 300), now(), w.id],
+      );
+      if (failed.length !== 1) return;
+      await tx.query(
+        `INSERT INTO ledger (merchant_id, kind, amount_paise, withdrawal_id, memo, created_at)
+         VALUES ($1, 'withdrawal_refund', $2, $3, 'Refund for failed USDT withdrawal', $4)`,
+        [w.merchant_id, w.inr_paise, w.id, now()],
+      );
     });
   }
 
   return {
-    balanceOf,
+    balanceOf: (merchantId) => balanceOf(db, merchantId),
 
-    getSummary(merchantId) {
-      const settled = db
-        .prepare(
-          "SELECT COALESCE(SUM(usdt_net_micro), 0) AS usdt, COUNT(*) AS n FROM withdrawals WHERE merchant_id = ? AND status = 'completed'",
-        )
-        .get(merchantId);
-      const open = db
-        .prepare(
-          "SELECT COUNT(*) AS n, COALESCE(SUM(inr_paise), 0) AS inr FROM withdrawals WHERE merchant_id = ? AND status IN ('pending', 'processing')",
-        )
-        .get(merchantId);
+    async getSummary(merchantId) {
+      const settled = firstRow(
+        await db.query(
+          `SELECT COALESCE(SUM(usdt_net_micro), 0)::bigint AS usdt, COUNT(*)::bigint AS n
+           FROM withdrawals WHERE merchant_id = $1 AND status = 'completed'`,
+          [merchantId],
+        ),
+      );
+      const open = firstRow(
+        await db.query(
+          `SELECT COUNT(*)::bigint AS n, COALESCE(SUM(inr_paise), 0)::bigint AS inr
+           FROM withdrawals WHERE merchant_id = $1 AND status IN ('pending', 'processing')`,
+          [merchantId],
+        ),
+      );
       return {
-        balanceInr: formatInr(balanceOf(merchantId)),
+        balanceInr: formatInr(await balanceOf(db, merchantId)),
         settledUsdt: formatUsdt(settled.usdt),
-        settledCount: settled.n,
-        openCount: open.n,
-        openInr: formatInr(open.inr),
+        settledCount: Number(settled.n),
+        openCount: Number(open.n),
+        openInr: formatInr(Number(open.inr)),
       };
+    },
+
+    async getWithdrawal(merchantId, id) {
+      const row = firstRow(
+        await db.query('SELECT * FROM withdrawals WHERE id = $1 AND merchant_id = $2', [id, merchantId]),
+      );
+      return row ? serializeWithdrawal(row) : null;
     },
 
     async createQuote(merchantId, body = {}) {
@@ -118,7 +139,7 @@ export function createPayoutService({ db, config, rates, provider, now = () => D
           `Amount must be between ₹${config.minWithdrawalInr} and ₹${config.maxWithdrawalInr}`,
         );
       }
-      if (balanceOf(merchantId) < inrPaise) {
+      if ((await balanceOf(db, merchantId)) < inrPaise) {
         throw new AppError(422, 'insufficient_balance', 'Insufficient balance for this amount');
       }
 
@@ -152,24 +173,25 @@ export function createPayoutService({ db, config, rates, provider, now = () => D
         expires_at: ts + config.quoteTtlSeconds * 1000,
         created_at: ts,
       };
-      db.prepare(
+      await db.query(
         `INSERT INTO quotes (id, merchant_id, network, inr_paise, market_rate, rate_source, effective_rate, markup_bps,
            usdt_gross_micro, network_fee_micro, usdt_net_micro, expires_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        row.id,
-        row.merchant_id,
-        row.network,
-        row.inr_paise,
-        row.market_rate,
-        row.rate_source,
-        row.effective_rate,
-        row.markup_bps,
-        row.usdt_gross_micro,
-        row.network_fee_micro,
-        row.usdt_net_micro,
-        row.expires_at,
-        row.created_at,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+        [
+          row.id,
+          row.merchant_id,
+          row.network,
+          row.inr_paise,
+          row.market_rate,
+          row.rate_source,
+          row.effective_rate,
+          row.markup_bps,
+          row.usdt_gross_micro,
+          row.network_fee_micro,
+          row.usdt_net_micro,
+          row.expires_at,
+          row.created_at,
+        ],
       );
       return { ...serializeQuote(row), rateStale: rate.stale };
     },
@@ -177,8 +199,11 @@ export function createPayoutService({ db, config, rates, provider, now = () => D
     /**
      * Turns a quote into a withdrawal. Debits INR and records the request in one transaction.
      * Repeating an idempotencyKey returns the original withdrawal (replayed: true) and does not debit twice.
+     *
+     * The merchant row is locked first, so concurrent requests for one merchant run one at a time.
+     * Without the lock, two withdrawals could both pass the balance check and overdraw the account.
      */
-    createWithdrawal(merchantId, body = {}) {
+    async createWithdrawal(merchantId, body = {}) {
       const idempotencyKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
       if (idempotencyKey.length < IDEMPOTENCY_KEY_LENGTH.min || idempotencyKey.length > IDEMPOTENCY_KEY_LENGTH.max) {
         throw badRequest(
@@ -186,37 +211,49 @@ export function createPayoutService({ db, config, rates, provider, now = () => D
           `idempotencyKey must be ${IDEMPOTENCY_KEY_LENGTH.min}-${IDEMPOTENCY_KEY_LENGTH.max} characters`,
         );
       }
-      const replay = findByKey(merchantId, idempotencyKey);
-      if (replay) return { withdrawal: serializeWithdrawal(replay), replayed: true };
-
-      const quote = db
-        .prepare('SELECT * FROM quotes WHERE id = ? AND merchant_id = ?')
-        .get(String(body.quoteId ?? ''), merchantId);
-      if (!quote) throw new AppError(404, 'quote_not_found', 'Quote not found. Request a new quote.');
-
+      const quoteId = String(body.quoteId ?? '');
       const address = typeof body.address === 'string' ? body.address.trim() : '';
-      if (!validateAddress(quote.network, address)) {
-        throw badRequest('invalid_address', `That is not a valid ${NETWORKS[quote.network].label} (${quote.network}) address`);
-      }
-      if (now() > quote.expires_at) {
-        throw new AppError(410, 'quote_expired', 'This quote has expired. Request a new one.');
-      }
-      if (db.prepare('SELECT 1 FROM withdrawals WHERE quote_id = ?').get(quote.id)) {
-        throw new AppError(409, 'quote_already_used', 'This quote has already been used.');
-      }
 
-      try {
-        const created = tx(db, () => {
-          if (balanceOf(merchantId) < quote.inr_paise) {
-            throw new AppError(422, 'insufficient_balance', 'Insufficient balance for this withdrawal');
-          }
-          const id = randomUUID();
-          const ts = now();
-          db.prepare(
-            `INSERT INTO withdrawals (id, merchant_id, quote_id, idempotency_key, network, address, inr_paise, effective_rate,
-               usdt_gross_micro, network_fee_micro, usdt_net_micro, status, provider, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
-          ).run(
+      return db.transaction(async (tx) => {
+        await tx.query('SELECT id FROM merchants WHERE id = $1 FOR UPDATE', [merchantId]);
+
+        const replay = firstRow(
+          await tx.query('SELECT * FROM withdrawals WHERE merchant_id = $1 AND idempotency_key = $2', [
+            merchantId,
+            idempotencyKey,
+          ]),
+        );
+        if (replay) return { withdrawal: serializeWithdrawal(replay), replayed: true };
+
+        const quote = firstRow(
+          await tx.query('SELECT * FROM quotes WHERE id = $1 AND merchant_id = $2', [quoteId, merchantId]),
+        );
+        if (!quote) throw new AppError(404, 'quote_not_found', 'Quote not found. Request a new quote.');
+
+        if (!validateAddress(quote.network, address)) {
+          throw badRequest(
+            'invalid_address',
+            `That is not a valid ${NETWORKS[quote.network].label} (${quote.network}) address`,
+          );
+        }
+        if (now() > quote.expires_at) {
+          throw new AppError(410, 'quote_expired', 'This quote has expired. Request a new one.');
+        }
+        if (firstRow(await tx.query('SELECT 1 FROM withdrawals WHERE quote_id = $1', [quote.id]))) {
+          throw new AppError(409, 'quote_already_used', 'This quote has already been used.');
+        }
+        if ((await balanceOf(tx, merchantId)) < quote.inr_paise) {
+          throw new AppError(422, 'insufficient_balance', 'Insufficient balance for this withdrawal');
+        }
+
+        const id = randomUUID();
+        const ts = now();
+        const [row] = await tx.query(
+          `INSERT INTO withdrawals (id, merchant_id, quote_id, idempotency_key, network, address, inr_paise, effective_rate,
+             usdt_gross_micro, network_fee_micro, usdt_net_micro, status, provider, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'pending', $12, $13, $13)
+           RETURNING *`,
+          [
             id,
             merchantId,
             quote.id,
@@ -230,40 +267,35 @@ export function createPayoutService({ db, config, rates, provider, now = () => D
             quote.usdt_net_micro,
             provider.name,
             ts,
-            ts,
-          );
-          db.prepare(
-            "INSERT INTO ledger (merchant_id, kind, amount_paise, withdrawal_id, memo, created_at) VALUES (?, 'withdrawal_debit', ?, ?, ?, ?)",
-          ).run(merchantId, -quote.inr_paise, id, `USDT withdrawal (${quote.network})`, ts);
-          return db.prepare('SELECT * FROM withdrawals WHERE id = ?').get(id);
-        });
-        return { withdrawal: serializeWithdrawal(created), replayed: false };
-      } catch (err) {
-        if (isUniqueViolation(err)) {
-          const again = findByKey(merchantId, idempotencyKey);
-          if (again) return { withdrawal: serializeWithdrawal(again), replayed: true };
-          throw new AppError(409, 'quote_already_used', 'This quote has already been used.');
-        }
-        throw err;
-      }
+          ],
+        );
+        await tx.query(
+          `INSERT INTO ledger (merchant_id, kind, amount_paise, withdrawal_id, memo, created_at)
+           VALUES ($1, 'withdrawal_debit', $2, $3, $4, $5)`,
+          [merchantId, -quote.inr_paise, id, `USDT withdrawal (${quote.network})`, ts],
+        );
+        return { withdrawal: serializeWithdrawal(row), replayed: false };
+      });
     },
 
-    listWithdrawals(merchantId, limit = 50) {
-      return db
-        .prepare('SELECT * FROM withdrawals WHERE merchant_id = ? ORDER BY rowid DESC LIMIT ?')
-        .all(merchantId, limit)
-        .map(serializeWithdrawal);
+    async listWithdrawals(merchantId, limit = 50) {
+      const rows = await db.query('SELECT * FROM withdrawals WHERE merchant_id = $1 ORDER BY seq DESC LIMIT $2', [
+        merchantId,
+        limit,
+      ]);
+      return rows.map(serializeWithdrawal);
     },
 
-    listLedger(merchantId, limit = 50) {
-      return db
-        .prepare('SELECT * FROM ledger WHERE merchant_id = ? ORDER BY id DESC LIMIT ?')
-        .all(merchantId, limit)
-        .map(serializeLedger);
+    async listLedger(merchantId, limit = 50) {
+      const rows = await db.query('SELECT * FROM ledger WHERE merchant_id = $1 ORDER BY id DESC LIMIT $2', [
+        merchantId,
+        limit,
+      ]);
+      return rows.map(serializeLedger);
     },
 
     /** Adds INR to the balance. Only available when the sandbox provider is active. */
-    topUp(merchantId, body = {}) {
+    async topUp(merchantId, body = {}) {
       if (provider.name !== 'sandbox') {
         throw new AppError(403, 'not_available', 'Top-ups are only available in sandbox mode');
       }
@@ -271,36 +303,48 @@ export function createPayoutService({ db, config, rates, provider, now = () => D
       if (paise / 100 > MAX_TOPUP_INR) {
         throw badRequest('amount_out_of_range', `A top-up cannot exceed ₹${MAX_TOPUP_INR}`);
       }
-      db.prepare(
-        "INSERT INTO ledger (merchant_id, kind, amount_paise, withdrawal_id, memo, created_at) VALUES (?, 'topup', ?, NULL, 'Sandbox top-up', ?)",
-      ).run(merchantId, paise, now());
-      return { balanceInr: formatInr(balanceOf(merchantId)) };
+      return db.transaction(async (tx) => {
+        await tx.query(
+          `INSERT INTO ledger (merchant_id, kind, amount_paise, withdrawal_id, memo, created_at)
+           VALUES ($1, 'topup', $2, NULL, 'Sandbox top-up', $3)`,
+          [merchantId, paise, now()],
+        );
+        return { balanceInr: formatInr(await balanceOf(tx, merchantId)) };
+      });
     },
 
-    /** Sends queued withdrawals through the provider, oldest first. Called by the background worker. */
+    /**
+     * Sends queued withdrawals through the provider, oldest first. Called by the local worker,
+     * inline after a withdrawal on serverless, and by the cron route. Claiming a row is atomic,
+     * so overlapping runs never send the same withdrawal twice.
+     */
     async processPending({ limit = 10 } = {}) {
-      const queued = db
-        .prepare("SELECT * FROM withdrawals WHERE status = 'pending' ORDER BY rowid ASC LIMIT ?")
-        .all(limit);
+      const queued = await db.query("SELECT id FROM withdrawals WHERE status = 'pending' ORDER BY seq ASC LIMIT $1", [
+        limit,
+      ]);
       let processed = 0;
-      for (const w of queued) {
-        const claim = db
-          .prepare("UPDATE withdrawals SET status = 'processing', updated_at = ? WHERE id = ? AND status = 'pending'")
-          .run(now(), w.id);
-        if (claim.changes !== 1) continue;
+      for (const { id } of queued) {
+        const claimed = firstRow(
+          await db.query(
+            "UPDATE withdrawals SET status = 'processing', updated_at = $1 WHERE id = $2 AND status = 'pending' RETURNING *",
+            [now(), id],
+          ),
+        );
+        if (!claimed) continue;
         processed += 1;
         try {
           const result = await provider.send({
-            withdrawalId: w.id,
-            network: w.network,
-            address: w.address,
-            amountUsdtMicro: w.usdt_net_micro,
+            withdrawalId: claimed.id,
+            network: claimed.network,
+            address: claimed.address,
+            amountUsdtMicro: claimed.usdt_net_micro,
           });
-          db.prepare(
-            "UPDATE withdrawals SET status = 'completed', tx_hash = ?, provider = ?, updated_at = ? WHERE id = ? AND status = 'processing'",
-          ).run(result.txHash, provider.name, now(), w.id);
+          await db.query(
+            "UPDATE withdrawals SET status = 'completed', tx_hash = $1, provider = $2, updated_at = $3 WHERE id = $4 AND status = 'processing'",
+            [result.txHash, provider.name, now(), claimed.id],
+          );
         } catch (err) {
-          failAndRefund(w, err.message || 'Payout provider error');
+          await failAndRefund(claimed, err.message || 'Payout provider error');
         }
       }
       return processed;

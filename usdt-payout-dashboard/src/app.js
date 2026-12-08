@@ -2,7 +2,6 @@ import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAuth, createLoginLimiter, normalizeEmail } from './auth.js';
-import { openDatabase } from './db.js';
 import { AppError, badRequest } from './errors.js';
 import { formatUsdt, MICRO_PER_USDT } from './money.js';
 import { NETWORKS } from './networks.js';
@@ -28,13 +27,14 @@ const SECURITY_HEADERS = {
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
 };
 
-/** Wires storage, auth, payouts and HTTP together. Tests call this with an in-memory DB and fake rates. */
-export function buildApp({ config, rates, provider, now = () => Date.now() }) {
-  const db = openDatabase(config.dbPath);
+/**
+ * Wires auth, payouts and HTTP together around an already-migrated database.
+ * Tests call this with an in-memory database and fake rates. Production uses runtime.js.
+ */
+export function buildApp({ config, rates, provider, db, now = () => Date.now() }) {
   const auth = createAuth({ db, now });
-  const seeded = auth.ensureMerchant({ email: config.merchantEmail, password: config.merchantPassword });
   const payouts = createPayoutService({ db, config, rates, provider, now });
-  const limiter = createLoginLimiter({ now });
+  const limiter = createLoginLimiter({ db, now });
   const ctx = { config, rates, provider, auth, payouts, limiter };
 
   async function handler(req, res) {
@@ -47,7 +47,7 @@ export function buildApp({ config, rates, provider, now = () => Date.now() }) {
     }
   }
 
-  return { db, auth, payouts, handler, seeded };
+  return { auth, payouts, handler };
 }
 
 async function handleApi(req, res, url, ctx) {
@@ -57,19 +57,19 @@ async function handleApi(req, res, url, ctx) {
   if (route === 'POST /api/auth/login') return login(req, res, ctx);
 
   const token = readCookie(req, SESSION_COOKIE);
-  const merchant = ctx.auth.merchantFromToken(token);
+  const merchant = await ctx.auth.merchantFromToken(token);
   if (!merchant) throw new AppError(401, 'unauthenticated', 'Please sign in to continue');
 
   switch (route) {
     case 'POST /api/auth/logout':
-      ctx.auth.destroySession(token);
+      await ctx.auth.destroySession(token);
       return sendJson(res, 200, { ok: true }, { 'set-cookie': clearCookie(ctx.config.cookieSecure) });
 
     case 'GET /api/auth/me':
       return sendJson(res, 200, { merchant: { email: merchant.email } });
 
     case 'GET /api/summary':
-      return sendJson(res, 200, ctx.payouts.getSummary(merchant.id));
+      return sendJson(res, 200, await ctx.payouts.getSummary(merchant.id));
 
     case 'GET /api/rate': {
       const rate = await ctx.rates.getRate();
@@ -86,18 +86,24 @@ async function handleApi(req, res, url, ctx) {
       return sendJson(res, 201, await ctx.payouts.createQuote(merchant.id, await readJson(req)));
 
     case 'POST /api/withdrawals': {
-      const { withdrawal, replayed } = ctx.payouts.createWithdrawal(merchant.id, await readJson(req));
-      return sendJson(res, replayed ? 200 : 201, { withdrawal, replayed });
+      const { withdrawal, replayed } = await ctx.payouts.createWithdrawal(merchant.id, await readJson(req));
+      let result = withdrawal;
+      if (!replayed && ctx.config.inlineWorker) {
+        // A serverless instance may be frozen once the response is sent, so settle queued work first.
+        await ctx.payouts.processPending({ limit: 10 }).catch((err) => console.error('[inline-worker]', err));
+        result = (await ctx.payouts.getWithdrawal(merchant.id, withdrawal.id)) ?? withdrawal;
+      }
+      return sendJson(res, replayed ? 200 : 201, { withdrawal: result, replayed });
     }
 
     case 'GET /api/withdrawals':
-      return sendJson(res, 200, { withdrawals: ctx.payouts.listWithdrawals(merchant.id) });
+      return sendJson(res, 200, { withdrawals: await ctx.payouts.listWithdrawals(merchant.id) });
 
     case 'GET /api/ledger':
-      return sendJson(res, 200, { entries: ctx.payouts.listLedger(merchant.id) });
+      return sendJson(res, 200, { entries: await ctx.payouts.listLedger(merchant.id) });
 
     case 'POST /api/sandbox/topup':
-      return sendJson(res, 200, ctx.payouts.topUp(merchant.id, await readJson(req)));
+      return sendJson(res, 200, await ctx.payouts.topUp(merchant.id, await readJson(req)));
 
     default:
       throw new AppError(404, 'not_found', 'No such endpoint');
@@ -129,18 +135,18 @@ async function login(req, res, ctx) {
   const password = typeof body.password === 'string' ? body.password : '';
   if (!email || !password) throw badRequest('missing_fields', 'Email and password are required');
 
-  const key = `${req.socket.remoteAddress}|${normalizeEmail(email)}`;
-  if (!ctx.limiter.allowed(key)) {
+  const key = `${clientIp(req, ctx.config)}|${normalizeEmail(email)}`;
+  if (!(await ctx.limiter.allowed(key))) {
     throw new AppError(429, 'too_many_attempts', 'Too many failed sign-in attempts. Try again in 15 minutes.');
   }
-  const merchant = ctx.auth.authenticate(email, password);
+  const merchant = await ctx.auth.authenticate(email, password);
   if (!merchant) {
-    ctx.limiter.recordFailure(key);
+    await ctx.limiter.recordFailure(key);
     throw new AppError(401, 'invalid_credentials', 'Email or password is incorrect');
   }
-  ctx.limiter.reset(key);
+  await ctx.limiter.reset(key);
 
-  const { token, ttlSeconds } = ctx.auth.createSession(merchant.id);
+  const { token, ttlSeconds } = await ctx.auth.createSession(merchant.id);
   return sendJson(
     res,
     200,
@@ -149,8 +155,43 @@ async function login(req, res, ctx) {
   );
 }
 
-/** Only JSON bodies are accepted. A cross-site HTML form cannot send application/json without a CORS preflight, which blocks CSRF. */
+/** On Vercel, x-vercel-forwarded-for is set by the platform. Elsewhere the socket address is used. */
+function clientIp(req, config) {
+  if (config.serverless) {
+    const forwarded = String(req.headers['x-vercel-forwarded-for'] ?? '').split(',')[0].trim();
+    if (forwarded) return forwarded;
+  }
+  return req.socket?.remoteAddress ?? 'unknown';
+}
+
+/**
+ * Only JSON bodies are accepted. A cross-site HTML form cannot send application/json without a CORS preflight,
+ * which blocks CSRF. Vercel reads the body before the handler runs and exposes it as req.body, so that is used
+ * when present. Otherwise the stream is read.
+ */
 async function readJson(req) {
+  const payload = req.body !== undefined ? req.body : await readBody(req);
+  if (payload === null || payload === undefined || payload === '') return {};
+  if (Buffer.isBuffer(payload) && payload.length === 0) return {};
+
+  if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) {
+    throw new AppError(415, 'unsupported_media_type', 'Send the request body as application/json');
+  }
+  if (isPlainObject(payload)) return payload;
+
+  const text = Buffer.isBuffer(payload) ? payload.toString('utf8') : String(payload);
+  if (Buffer.byteLength(text) > MAX_BODY_BYTES) throw new AppError(413, 'payload_too_large', 'Request body is too large');
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw badRequest('invalid_json', 'Request body is not valid JSON');
+  }
+  if (!isPlainObject(parsed)) throw badRequest('invalid_json', 'Request body must be a JSON object');
+  return parsed;
+}
+
+async function readBody(req) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
@@ -158,21 +199,11 @@ async function readJson(req) {
     if (size > MAX_BODY_BYTES) throw new AppError(413, 'payload_too_large', 'Request body is too large');
     chunks.push(chunk);
   }
-  if (size === 0) return {};
-  if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) {
-    throw new AppError(415, 'unsupported_media_type', 'Send the request body as application/json');
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  } catch {
-    throw badRequest('invalid_json', 'Request body is not valid JSON');
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw badRequest('invalid_json', 'Request body must be a JSON object');
-  }
-  return parsed;
+  return size === 0 ? null : Buffer.concat(chunks);
 }
+
+const isPlainObject = (value) =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) && !Buffer.isBuffer(value);
 
 function readCookie(req, name) {
   for (const part of String(req.headers.cookie ?? '').split(';')) {
@@ -218,6 +249,7 @@ function sendError(res, err) {
   sendJson(res, 500, { error: { code: 'internal_error', message: 'Something went wrong. Please try again.' } });
 }
 
+/** Local development only. On Vercel the CDN serves public/ and this path is never reached. */
 async function serveStatic(req, res, pathname) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return sendText(res, 405, 'Method not allowed');
 

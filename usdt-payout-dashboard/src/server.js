@@ -1,23 +1,18 @@
 import { createServer } from 'node:http';
-import { buildApp } from './app.js';
-import { loadConfig } from './config.js';
-import { createSandboxProvider } from './providers/sandbox.js';
-import { createRateService } from './rates.js';
+import { createRuntime } from './runtime.js';
 
-const config = loadConfig(process.env);
-const provider = createSandboxProvider({ delayMs: config.sandboxDelayMs });
-const rates = createRateService({ minInr: config.rateMinInr, maxInr: config.rateMaxInr });
-const app = buildApp({ config, rates, provider });
+// Local entry point. On Vercel the functions in api/ are used instead.
+const { config, provider, seeded, handler, payouts, db } = await createRuntime(process.env);
 
-if (app.seeded.created) {
+if (seeded.created) {
   console.log(`[setup] Created merchant login ${config.merchantEmail}`);
-  if (app.seeded.generatedPassword) {
-    console.log(`[setup] Generated password (shown once): ${app.seeded.generatedPassword}`);
+  if (seeded.generatedPassword) {
+    console.log(`[setup] Generated password (shown once): ${seeded.generatedPassword}`);
     console.log('[setup] Set MERCHANT_PASSWORD to choose your own.');
   }
 }
 
-const server = createServer(app.handler);
+const server = createServer(handler);
 server.listen(config.port, () => {
   console.log(`USDT payout dashboard on http://localhost:${config.port} (payout provider: ${provider.name})`);
 });
@@ -27,7 +22,7 @@ const worker = setInterval(async () => {
   if (busy) return;
   busy = true;
   try {
-    await app.payouts.processPending();
+    await payouts.processPending();
   } catch (err) {
     console.error('[worker] tick failed:', err);
   } finally {
@@ -37,8 +32,8 @@ const worker = setInterval(async () => {
 
 function shutdown() {
   clearInterval(worker);
-  server.close(() => {
-    app.db.close();
+  server.close(async () => {
+    await db.close();
     process.exit(0);
   });
 }

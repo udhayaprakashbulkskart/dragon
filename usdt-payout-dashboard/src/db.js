@@ -1,98 +1,85 @@
-import { mkdirSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import pg from 'pg';
+import { SCHEMA_SQL } from './schema.js';
 
-/*
- * Money is stored as integers: INR in paise (amount_paise, inr_paise) and USDT
- * in micro-USDT (*_micro). The ledger is append-only. Balances are derived from it.
- */
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS merchants (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  email TEXT NOT NULL UNIQUE,
-  password_hash TEXT NOT NULL,
-  created_at INTEGER NOT NULL
-);
+// BIGINT (int8) comes back as a string by default. Every value we store fits well inside 2^53, so parse to Number.
+pg.types.setTypeParser(20, (value) => Number(value));
 
-CREATE TABLE IF NOT EXISTS sessions (
-  token_hash TEXT PRIMARY KEY,
-  merchant_id INTEGER NOT NULL REFERENCES merchants(id),
-  expires_at INTEGER NOT NULL
-);
+const MIGRATION_LOCK_ID = 727_001;
 
-CREATE TABLE IF NOT EXISTS quotes (
-  id TEXT PRIMARY KEY,
-  merchant_id INTEGER NOT NULL REFERENCES merchants(id),
-  network TEXT NOT NULL,
-  inr_paise INTEGER NOT NULL,
-  market_rate REAL NOT NULL,
-  rate_source TEXT NOT NULL,
-  effective_rate REAL NOT NULL,
-  markup_bps INTEGER NOT NULL,
-  usdt_gross_micro INTEGER NOT NULL,
-  network_fee_micro INTEGER NOT NULL,
-  usdt_net_micro INTEGER NOT NULL,
-  expires_at INTEGER NOT NULL,
-  created_at INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS withdrawals (
-  id TEXT PRIMARY KEY,
-  merchant_id INTEGER NOT NULL REFERENCES merchants(id),
-  quote_id TEXT NOT NULL UNIQUE REFERENCES quotes(id),
-  idempotency_key TEXT NOT NULL,
-  network TEXT NOT NULL,
-  address TEXT NOT NULL,
-  inr_paise INTEGER NOT NULL,
-  effective_rate REAL NOT NULL,
-  usdt_gross_micro INTEGER NOT NULL,
-  network_fee_micro INTEGER NOT NULL,
-  usdt_net_micro INTEGER NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('pending', 'processing', 'completed', 'failed')),
-  provider TEXT NOT NULL,
-  tx_hash TEXT,
-  failure_reason TEXT,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL,
-  UNIQUE (merchant_id, idempotency_key)
-);
-CREATE INDEX IF NOT EXISTS withdrawals_by_status ON withdrawals (status, created_at);
-
-CREATE TABLE IF NOT EXISTS ledger (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  merchant_id INTEGER NOT NULL REFERENCES merchants(id),
-  kind TEXT NOT NULL CHECK (kind IN ('topup', 'withdrawal_debit', 'withdrawal_refund')),
-  amount_paise INTEGER NOT NULL,
-  withdrawal_id TEXT REFERENCES withdrawals(id),
-  memo TEXT NOT NULL,
-  created_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS ledger_by_merchant ON ledger (merchant_id, id);
-`;
-
-/** Opens (and creates, if needed) the database and applies the schema. Pass ':memory:' for tests. */
-export function openDatabase(path) {
-  let target = path;
-  if (path !== ':memory:') {
-    target = resolve(path);
-    mkdirSync(dirname(target), { recursive: true });
-  }
-  const db = new DatabaseSync(target);
-  db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
-  if (target !== ':memory:') db.exec('PRAGMA journal_mode = WAL;');
-  db.exec(SCHEMA);
-  return db;
+/** Normalises a driver result into { query, exec, transaction, close }, the same shape for Neon and PGlite. */
+function wrapPglite(lite) {
+  const rowsOf = (result) => result.rows.map(normaliseRow);
+  return {
+    async query(text, params = []) {
+      return rowsOf(await lite.query(text, params));
+    },
+    async exec(text) {
+      await lite.exec(text);
+    },
+    async transaction(fn) {
+      return lite.transaction((tx) =>
+        fn({ query: async (text, params = []) => rowsOf(await tx.query(text, params)) }),
+      );
+    },
+    async close() {
+      await lite.close();
+    },
+  };
 }
 
-/** Runs a synchronous function inside BEGIN IMMEDIATE ... COMMIT, rolling back on throw. */
-export function tx(db, fn) {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = fn();
-    db.exec('COMMIT');
-    return result;
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
+function normaliseRow(row) {
+  const out = {};
+  for (const [key, value] of Object.entries(row)) out[key] = typeof value === 'bigint' ? Number(value) : value;
+  return out;
+}
+
+/**
+ * Opens a database. 'memory://' gives an in-process Postgres (PGlite) for tests.
+ * Any other value is a Postgres connection string, e.g. a Neon pooled URL.
+ */
+export async function createDatabase(url) {
+  if (url === 'memory://') {
+    const { PGlite } = await import('@electric-sql/pglite');
+    return wrapPglite(new PGlite());
   }
+  const pool = new pg.Pool({ connectionString: url, max: 3, idleTimeoutMillis: 10_000 });
+  return {
+    async query(text, params = []) {
+      return (await pool.query(text, params)).rows;
+    },
+    async exec(text) {
+      await pool.query(text);
+    },
+    async transaction(fn) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const tx = { query: async (text, params = []) => (await client.query(text, params)).rows };
+        const result = await fn(tx);
+        await client.query('COMMIT');
+        return result;
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    },
+    async close() {
+      await pool.end();
+    },
+  };
+}
+
+/**
+ * Applies the schema in one transaction. The advisory lock stops two cold-starting
+ * serverless instances from racing on CREATE TABLE. Statements run one at a time so
+ * the same code works on Neon (node-postgres) and PGlite.
+ */
+export async function migrate(db) {
+  const statements = SCHEMA_SQL.split(';').map((s) => s.trim()).filter(Boolean);
+  await db.transaction(async (tx) => {
+    await tx.query('SELECT pg_advisory_xact_lock($1)', [MIGRATION_LOCK_ID]);
+    for (const statement of statements) await tx.query(statement);
+  });
 }

@@ -1,6 +1,7 @@
 /**
  * Runtime configuration, read from environment variables.
  * INR limits are in whole rupees. USDT values are whole USDT.
+ * Vercel sets VERCEL=1 on every deployment. In that case cookies are Secure and the worker runs inline by default.
  */
 
 function readNumber(env, name, fallback) {
@@ -13,13 +14,26 @@ function readNumber(env, name, fallback) {
   return value;
 }
 
+function readBool(env, name, fallback) {
+  const raw = env[name];
+  if (raw === undefined || String(raw).trim() === '') return fallback;
+  return String(raw).trim().toLowerCase() === 'true';
+}
+
 export function loadConfig(env = process.env) {
+  const serverless = env.VERCEL === '1';
+  const databaseUrl = String(env.DATABASE_URL ?? '').trim();
+  if (!databaseUrl) {
+    throw new Error('DATABASE_URL is required: set it to the Neon pooled connection string.');
+  }
   return {
+    serverless,
     port: readNumber(env, 'PORT', 3000),
-    dbPath: String(env.DB_PATH || './data/payouts.db').trim(),
+    databaseUrl,
     merchantEmail: String(env.MERCHANT_EMAIL || 'merchant@example.com').trim(),
     merchantPassword: env.MERCHANT_PASSWORD || null,
-    cookieSecure: env.COOKIE_SECURE === 'true',
+    cookieSecure: readBool(env, 'COOKIE_SECURE', serverless),
+    inlineWorker: readBool(env, 'INLINE_WORKER', serverless),
     markupBps: readNumber(env, 'FX_MARKUP_BPS', 50),
     quoteTtlSeconds: readNumber(env, 'QUOTE_TTL_SECONDS', 90),
     minWithdrawalInr: readNumber(env, 'MIN_WITHDRAWAL_INR', 1000),

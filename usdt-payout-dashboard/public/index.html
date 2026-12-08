@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
     <title>USDT Payouts · Merchant dashboard</title>
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="/app.css" />
@@ -10,128 +11,242 @@
   </head>
   <body>
     <div class="sandbox-banner" id="sandbox-banner" hidden>
-      Sandbox mode: withdrawals are simulated and no real USDT is sent.
+      <strong>Sandbox mode.</strong> Withdrawals are simulated and no real USDT is sent.
     </div>
 
-    <header class="topbar">
-      <div class="brand"><span class="logo" aria-hidden="true">₮</span><span>USDT Payouts</span></div>
-      <div class="session" id="session" hidden>
-        <span id="merchant-email"></span>
-        <button type="button" class="btn btn-ghost" id="logout-btn">Sign out</button>
-      </div>
-    </header>
-
-    <main class="login-wrap" id="login-view" hidden>
-      <form class="card login-card" id="login-form" novalidate>
+    <!-- Sign-in -->
+    <section class="auth" id="login-view" hidden>
+      <div class="auth-card">
+        <div class="brand brand-lg"><span class="logo" aria-hidden="true">₮</span><span>USDT Payouts</span></div>
         <div>
           <h1>Sign in</h1>
-          <p class="muted">Merchant dashboard for INR to USDT withdrawals.</p>
+          <p class="muted">Convert your INR balance into USDT and withdraw it to a wallet you control.</p>
         </div>
-        <label>Email<input type="email" name="email" autocomplete="username" required /></label>
-        <label>Password<input type="password" name="password" autocomplete="current-password" required /></label>
-        <p class="error" id="login-error" role="alert"></p>
-        <button class="btn btn-primary" type="submit">Sign in</button>
-      </form>
-    </main>
+        <form id="login-form" class="stack" novalidate>
+          <label class="field">
+            <span>Email</span>
+            <input class="input" type="email" name="email" autocomplete="username" required />
+          </label>
+          <label class="field">
+            <span>Password</span>
+            <input class="input" type="password" name="password" autocomplete="current-password" required />
+          </label>
+          <p class="error" id="login-error" role="alert"></p>
+          <button class="btn btn-primary btn-lg btn-block" type="submit">Sign in</button>
+        </form>
+      </div>
+    </section>
 
-    <main class="wrap" id="dashboard" hidden>
-      <section class="stats" aria-label="Account summary">
-        <article class="card stat">
-          <span class="label">Available balance</span>
-          <span class="value" id="stat-balance">—</span>
-          <button type="button" class="link-btn" id="topup-btn" hidden>+ Add ₹10,000 (sandbox)</button>
-        </article>
-        <article class="card stat">
-          <span class="label">Settled as USDT</span>
-          <span class="value" id="stat-settled">—</span>
-          <span class="hint" id="stat-settled-count"></span>
-        </article>
-        <article class="card stat">
-          <span class="label">In progress</span>
-          <span class="value" id="stat-inflight">—</span>
-          <span class="hint" id="stat-inflight-hint"></span>
-        </article>
-        <article class="card stat">
-          <span class="label">Live USDT rate</span>
-          <span class="value" id="stat-rate">—</span>
-          <span class="hint" id="stat-rate-hint"></span>
-        </article>
-      </section>
+    <!-- Signed-in shell -->
+    <div class="app" id="app" hidden>
+      <aside class="sidebar">
+        <div class="brand"><span class="logo" aria-hidden="true">₮</span><span class="brand-name">USDT Payouts</span></div>
 
-      <div class="columns">
-        <section class="card" aria-labelledby="form-title">
-          <h2 id="form-title">Withdraw USDT</h2>
-          <form id="quote-form" novalidate>
-            <label class="field">
-              <span>Amount (INR)</span>
-              <span class="input-group">
-                <span class="prefix" aria-hidden="true">₹</span>
-                <input id="amount" name="amount" inputmode="decimal" autocomplete="off" placeholder="10000" />
-              </span>
-            </label>
-            <div class="chips" id="chips"></div>
+        <nav class="nav" aria-label="Main">
+          <a class="nav-link" href="#/overview" data-route="overview">Overview</a>
+          <a class="nav-link" href="#/withdraw" data-route="withdraw">Withdraw</a>
+          <a class="nav-link" href="#/withdrawals" data-route="withdrawals">
+            <span>Withdrawals</span>
+            <span class="nav-count" id="nav-open" hidden></span>
+          </a>
+          <a class="nav-link" href="#/ledger" data-route="ledger">Ledger</a>
+        </nav>
 
-            <fieldset class="field">
-              <legend>Network</legend>
-              <div class="segmented" id="networks"></div>
-            </fieldset>
+        <div class="sidebar-foot">
+          <div class="who">
+            <span class="avatar" id="avatar" aria-hidden="true"></span>
+            <span class="who-email" id="merchant-email"></span>
+          </div>
+          <button type="button" class="btn btn-dark btn-sm" id="logout-btn">Sign out</button>
+        </div>
+      </aside>
 
-            <label class="field">
-              <span>Destination wallet address</span>
-              <input id="address" name="address" autocomplete="off" spellcheck="false" placeholder="Paste your wallet address" />
-              <small class="hint" id="address-hint"></small>
-            </label>
+      <div class="main">
+        <header class="topbar">
+          <div>
+            <p class="eyebrow">Payouts</p>
+            <h1 id="page-title">Overview</h1>
+            <p class="muted" id="page-sub"></p>
+          </div>
+          <div class="rate-pill" aria-live="polite">
+            <span class="dot" id="rate-dot" aria-hidden="true"></span>
+            <span class="muted">1 USDT</span>
+            <strong id="rate-value">—</strong>
+            <span class="muted" id="rate-source"></span>
+          </div>
+        </header>
 
-            <button class="btn btn-primary btn-block" type="submit" id="quote-btn">Get quote</button>
-            <p class="error" id="quote-error" role="alert"></p>
-          </form>
+        <!-- Overview -->
+        <section class="page" data-page="overview" hidden>
+          <div class="stats">
+            <article class="card stat">
+              <span class="label">Available balance</span>
+              <span class="value" id="stat-balance">—</span>
+              <button type="button" class="link-btn" id="topup-btn" hidden>+ Add ₹10,000 (sandbox)</button>
+            </article>
+            <article class="card stat">
+              <span class="label">Settled as USDT</span>
+              <span class="value" id="stat-settled">—</span>
+              <span class="hint" id="stat-settled-count"></span>
+            </article>
+            <article class="card stat">
+              <span class="label">In progress</span>
+              <span class="value" id="stat-inflight">—</span>
+              <span class="hint" id="stat-inflight-hint"></span>
+            </article>
+            <article class="card stat">
+              <span class="label">Live rate</span>
+              <span class="value" id="stat-rate">—</span>
+              <span class="hint" id="stat-rate-hint"></span>
+            </article>
+          </div>
 
-          <div class="quote" id="quote" hidden aria-live="polite">
-            <h3>Your quote</h3>
-            <dl id="quote-rows"></dl>
-            <p class="hint" id="quote-expiry"></p>
-            <button class="btn btn-primary btn-block" type="button" id="confirm-btn">Confirm withdrawal</button>
-            <button class="btn btn-ghost btn-block" type="button" id="cancel-quote-btn">Cancel</button>
+          <div class="split">
+            <section class="card" aria-labelledby="recent-title">
+              <div class="card-head">
+                <h2 id="recent-title">Recent withdrawals</h2>
+                <a class="link" href="#/withdrawals">View all</a>
+              </div>
+              <div class="table-wrap">
+                <table class="table">
+                  <thead>
+                    <tr>
+                      <th>Created</th>
+                      <th class="num">You receive</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="recent-body"></tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="card cta" aria-labelledby="cta-title">
+              <h2 id="cta-title">Send USDT to a wallet</h2>
+              <p class="muted">Get a quote, check the rate it locks, then confirm. Your INR balance is debited only when you confirm.</p>
+              <a class="btn btn-primary btn-lg btn-block" href="#/withdraw">Start a withdrawal</a>
+              <ol class="steps">
+                <li>Choose an amount and a network.</li>
+                <li>Review the locked quote, valid for <span id="ttl-1">90</span> seconds.</li>
+                <li>Confirm. The payout is queued and settles automatically.</li>
+              </ol>
+            </section>
           </div>
         </section>
 
-        <section class="card" aria-labelledby="wd-title">
-          <h2 id="wd-title">Withdrawals</h2>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Created</th>
-                  <th class="num">Amount</th>
-                  <th class="num">Receive</th>
-                  <th>Network</th>
-                  <th>To</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody id="wd-body"></tbody>
-            </table>
+        <!-- Withdraw -->
+        <section class="page" data-page="withdraw" hidden>
+          <div class="withdraw-grid">
+            <form class="card form" id="quote-form" novalidate>
+              <div class="step">
+                <span class="step-n" aria-hidden="true">1</span>
+                <div>
+                  <h2>Amount</h2>
+                  <p class="muted">In Indian rupees. Debited from your balance when you confirm.</p>
+                </div>
+              </div>
+              <label class="field">
+                <span class="sr-only">Amount in INR</span>
+                <span class="input-group">
+                  <span class="prefix" aria-hidden="true">₹</span>
+                  <input class="input" id="amount" name="amount" inputmode="decimal" autocomplete="off" placeholder="10,000" />
+                </span>
+              </label>
+              <div class="chips" id="chips"></div>
+
+              <div class="step">
+                <span class="step-n" aria-hidden="true">2</span>
+                <div>
+                  <h2>Network</h2>
+                  <p class="muted">Use the network your wallet runs on.</p>
+                </div>
+              </div>
+              <div class="networks" id="networks" role="radiogroup" aria-label="Network"></div>
+
+              <div class="step">
+                <span class="step-n" aria-hidden="true">3</span>
+                <div>
+                  <h2>Destination</h2>
+                  <p class="muted">Check this address carefully. Withdrawals cannot be recalled.</p>
+                </div>
+              </div>
+              <label class="field">
+                <span class="sr-only">Wallet address</span>
+                <input class="input mono" id="address" name="address" autocomplete="off" spellcheck="false" placeholder="Paste your wallet address" />
+                <small class="hint" id="address-hint"></small>
+              </label>
+
+              <p class="error" id="quote-error" role="alert"></p>
+              <button class="btn btn-primary btn-lg btn-block" type="submit" id="quote-btn">Get quote</button>
+            </form>
+
+            <aside class="card quote-card" aria-labelledby="quote-title">
+              <div class="empty-state" id="quote-empty">
+                <h2 id="quote-title">Quote</h2>
+                <p class="muted">Enter an amount, a network and an address to see the exact USDT you will receive. The rate is locked for a short time.</p>
+              </div>
+              <div id="quote" hidden aria-live="polite">
+                <h2>Your quote</h2>
+                <div class="quote-total">
+                  <span class="label">You receive</span>
+                  <span class="big" id="quote-receive"></span>
+                </div>
+                <dl class="quote-rows" id="quote-rows"></dl>
+                <div class="expiry">
+                  <div class="progress" aria-hidden="true"><span id="quote-bar"></span></div>
+                  <p class="hint" id="quote-expiry"></p>
+                </div>
+                <button class="btn btn-primary btn-lg btn-block" type="button" id="confirm-btn">Confirm withdrawal</button>
+                <button class="btn btn-ghost btn-block" type="button" id="cancel-quote-btn">Start over</button>
+              </div>
+            </aside>
           </div>
+        </section>
+
+        <!-- Withdrawals -->
+        <section class="page" data-page="withdrawals" hidden>
+          <section class="card">
+            <div class="card-head">
+              <div class="filters" id="filters" role="group" aria-label="Filter by status"></div>
+            </div>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th>Created</th>
+                    <th class="num">Amount</th>
+                    <th class="num">You receive</th>
+                    <th>Network</th>
+                    <th>To</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="wd-body"></tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+
+        <!-- Ledger -->
+        <section class="page" data-page="ledger" hidden>
+          <section class="card">
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Type</th>
+                    <th class="num">Amount</th>
+                    <th>Memo</th>
+                  </tr>
+                </thead>
+                <tbody id="ledger-body"></tbody>
+              </table>
+            </div>
+          </section>
         </section>
       </div>
-
-      <section class="card" aria-labelledby="ledger-title">
-        <h2 id="ledger-title">Ledger</h2>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Time</th>
-                <th>Type</th>
-                <th class="num">Amount</th>
-                <th>Memo</th>
-              </tr>
-            </thead>
-            <tbody id="ledger-body"></tbody>
-          </table>
-        </div>
-      </section>
-    </main>
+    </div>
 
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
   </body>

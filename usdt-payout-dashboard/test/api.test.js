@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
-import { buildApp } from '../src/app.js';
 import { hashPassword, verifyPassword } from '../src/auth.js';
 import { loadConfig } from '../src/config.js';
+import { createDatabase } from '../src/db.js';
+import { createRuntime } from '../src/runtime.js';
 import { createSandboxProvider } from '../src/providers/sandbox.js';
 import { TRON_ADDRESS } from './helpers.js';
 
@@ -12,7 +13,7 @@ const EMAIL = 'ops@example.com';
 
 async function start() {
   const config = loadConfig({
-    DB_PATH: ':memory:',
+    DATABASE_URL: 'memory://',
     MERCHANT_EMAIL: EMAIL,
     MERCHANT_PASSWORD: PASSWORD,
     SANDBOX_DELAY_MS: '0',
@@ -20,16 +21,17 @@ async function start() {
   const rates = {
     getRate: async () => ({ rate: 84, source: 'test-feed', label: 'Test feed', fetchedAt: Date.now(), stale: false }),
   };
-  const app = buildApp({ config, rates, provider: createSandboxProvider({ delayMs: 0 }) });
-  const server = createServer(app.handler);
+  const db = await createDatabase('memory://');
+  const runtime = await createRuntime({}, { config, db, rates, provider: createSandboxProvider({ delayMs: 0 }) });
+  const server = createServer(runtime.handler);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   const close = async () => {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
-    app.db.close();
+    await db.close();
   };
-  return { app, base, close };
+  return { payouts: runtime.payouts, base, close };
 }
 
 const postJson = (url, body, headers = {}) =>
@@ -46,7 +48,7 @@ test('password hashing round-trips and rejects wrong passwords', () => {
 });
 
 test('signs in, tops up, quotes, withdraws, and tracks settlement over HTTP', async (t) => {
-  const { app, base, close } = await start();
+  const { payouts, base, close } = await start();
   t.after(close);
 
   assert.equal((await fetch(`${base}/api/summary`)).status, 401);
@@ -75,7 +77,7 @@ test('signs in, tops up, quotes, withdraws, and tracks settlement over HTTP', as
   assert.equal(withdrawRes.status, 201);
   assert.equal((await withdrawRes.json()).withdrawal.status, 'pending');
 
-  await app.payouts.processPending();
+  await payouts.processPending();
 
   const { withdrawals } = await (await authed('/api/withdrawals')).json();
   assert.equal(withdrawals[0].status, 'completed');
