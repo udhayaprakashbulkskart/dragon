@@ -491,6 +491,7 @@
         password: form.password.value,
       });
       form.password.value = '';
+      if (!state.config) await loadConfig();
       showApp(merchant);
     } catch (err) {
       setError('login-error', err.message);
@@ -510,7 +511,7 @@
 
   // ----- boot -----
 
-  async function init() {
+  async function loadConfig() {
     state.config = await api('GET', '/api/config');
     state.maxInr = state.config.limits.maxInr;
     setText('ttl-1', String(state.config.quoteTtlSeconds));
@@ -518,8 +519,19 @@
     $('topup-btn').hidden = !state.config.sandbox;
     renderNetworks();
     renderChips();
-    buildFilters();
     updateAddressHint();
+  }
+
+  async function init() {
+    buildFilters();
+    try {
+      await loadConfig();
+    } catch (err) {
+      // The dashboard cannot render without its config, so show the sign-in screen with the reason.
+      showLogin();
+      setError('login-error', err.message || 'The dashboard could not start. Try again in a few minutes.');
+      return;
+    }
     try {
       const { merchant } = await api('GET', '/api/auth/me');
       showApp(merchant);
