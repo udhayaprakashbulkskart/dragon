@@ -81,12 +81,12 @@ test('signs in, tops up, quotes, withdraws, and tracks settlement over HTTP', as
   await payouts.processPending();
 
   const { withdrawals } = await (await authed('/api/withdrawals')).json();
-  assert.equal(withdrawals[0].status, 'completed');
-  assert.match(withdrawals[0].txHash, /^[0-9a-f]{64}$/);
+  assert.equal(withdrawals[0].status, 'processing');
 
   const summary = await (await authed('/api/summary')).json();
   assert.equal(summary.balanceInr, '40000.00');
-  assert.equal(summary.settledUsdt, quote.usdtNet);
+  assert.equal(summary.settledUsdt, '0.00');
+  assert.equal(summary.openCount, 1);
 
   const bad = await fetch(`${base}/api/quotes`, {
     method: 'POST',

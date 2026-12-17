@@ -339,6 +339,14 @@ export function createPayoutService({ db, config, rates, provider, now = () => D
             address: claimed.address,
             amountUsdtMicro: claimed.usdt_net_micro,
           });
+          if (result.settled === false) {
+            // Accepted but not settled: the row stays in processing until something reconciles it.
+            await db.query(
+              "UPDATE withdrawals SET provider = $1, updated_at = $2 WHERE id = $3 AND status = 'processing'",
+              [provider.name, now(), claimed.id],
+            );
+            continue;
+          }
           await db.query(
             "UPDATE withdrawals SET status = 'completed', tx_hash = $1, provider = $2, updated_at = $3 WHERE id = $4 AND status = 'processing'",
             [result.txHash, provider.name, now(), claimed.id],

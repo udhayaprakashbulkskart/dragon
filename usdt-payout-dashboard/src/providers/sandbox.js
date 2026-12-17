@@ -1,9 +1,8 @@
 import { randomBytes } from 'node:crypto';
 
 /**
- * Sandbox payout provider. Nothing is broadcast to any chain. After `delayMs`
- * it returns a random 32-byte transaction hash, so the full lifecycle
- * (queued -> processing -> completed) runs end to end without moving funds.
+ * Sandbox payout provider. Nothing is broadcast to any chain. After `delayMs` it accepts the withdrawal and
+ * returns { settled: false }, so the withdrawal stays in Processing and is never marked completed.
  *
  * To go live, add a provider in this folder with the same shape:
  *   { name, send({ withdrawalId, network, address, amountUsdtMicro }) => { txHash } }
@@ -14,7 +13,7 @@ export function createSandboxProvider({ delayMs = 0 } = {}) {
     name: 'sandbox',
     async send() {
       if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
-      return { txHash: randomBytes(32).toString('hex') };
+      return { settled: false };
     },
   };
 }

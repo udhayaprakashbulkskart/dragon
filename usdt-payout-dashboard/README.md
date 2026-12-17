@@ -4,7 +4,7 @@ A merchant dashboard in the style of a payment gateway's payout console. A merch
 
 It runs on **Neon Postgres** and deploys to **Vercel**. It has one runtime dependency (`pg`).
 
-> **Sandbox by default.** The bundled payout provider does not broadcast anything to any chain. It simulates settlement and returns a random transaction hash. Real money movement needs a real provider and a funded wallet. See [Going live](#going-live).
+> **Sandbox by default.** The bundled payout provider does not broadcast anything to any chain. It accepts each withdrawal and leaves it in Processing, so nothing is ever marked Completed. Real money movement needs a real provider and a funded wallet. See [Going live](#going-live).
 
 ## Run it locally
 
@@ -32,7 +32,7 @@ Run the tests with `npm test`. They use in-memory Postgres and cover quote math,
    | `MERCHANT_PASSWORD` | A long passphrase. Required on Vercel unless `LOGIN_REQUIRED=false`. |
    | `LOGIN_REQUIRED` | `false` for single-user use with no sign-in page (see Configuration). Leave unset to keep sign-in. |
    | `CRON_SECRET` | A random string, for example `openssl rand -hex 32` |
-   | `SANDBOX_DELAY_MS` | `0` for instant sandbox settlement |
+   | `SANDBOX_DELAY_MS` | `0` for no delay before the sandbox accepts a withdrawal |
 
    `VERCEL=1` is set by the platform. It turns on Secure cookies and inline settlement.
 4. **Deploy.** The schema is created on the first cold start (idempotent, guarded by an advisory lock). The merchant login is seeded from `MERCHANT_EMAIL`.
@@ -53,7 +53,7 @@ Run the tests with `npm test`. They use in-memory Postgres and cover quote math,
 | Live rate | INR per 1 USDT, from free public sources tried in order (see below). Cached for 20 seconds. Falls back to a cached rate, flagged stale, for up to 10 minutes. |
 | Quote | Locks a rate for `QUOTE_TTL_SECONDS` (default 90). Shows the INR debited, the spread, the USDT converted (floored to 0.01), the network fee and the USDT received. |
 | Withdrawal | Debits INR and records the request in one transaction. The merchant row is locked for the duration, so concurrent requests cannot overdraw. Requires an `idempotencyKey`, so a retried request cannot double-debit. A quote can be redeemed only once. |
-| Settlement | Queued withdrawals are claimed atomically and sent through the provider. On failure the INR is refunded in the same transaction that marks the withdrawal failed. |
+| Settlement | Queued withdrawals are claimed atomically and sent through the provider. A provider that returns `{ settled: false }` leaves the withdrawal in Processing (the sandbox does this). On failure the INR is refunded in the same transaction that marks the withdrawal failed. |
 | Address checks | Tron addresses are verified with the Base58Check checksum. EVM addresses are checked for format and non-zero value only (see [Limitations](#limitations)). |
 | Auth | Email and password (scrypt). Server-side sessions with hashed tokens, HttpOnly SameSite=Strict cookies, 12-hour expiry. Sign-in is locked for 15 minutes after 10 failures per IP and email. Set `LOGIN_REQUIRED=false` to skip sign-in entirely (single-user use). |
 
@@ -121,7 +121,7 @@ Set these as environment variables, or in `.env` locally. Only `DATABASE_URL` is
 | `FEE_TRC20_USDT` / `FEE_BEP20_USDT` / `FEE_ERC20_USDT` | `1` / `0.5` / `5` | Flat network fees. Set them to what your provider actually charges. |
 | `RATE_MIN_INR` / `RATE_MAX_INR` | `50` / `200` | Plausibility bounds for the rate |
 | `WORKER_INTERVAL_MS` | `2000` | Local background worker tick (not used on Vercel) |
-| `SANDBOX_DELAY_MS` | `3000` | Simulated settlement delay |
+| `SANDBOX_DELAY_MS` | `3000` | Delay before the sandbox accepts a withdrawal |
 
 ## Going live
 

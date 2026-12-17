@@ -64,14 +64,15 @@ test('converts INR to USDT with spread and network fee, then settles on the sand
   assert.equal((await payouts.getSummary(merchantId)).balanceInr, '40000.00');
 
   assert.equal(await payouts.processPending(), 1);
-  const [settled] = await payouts.listWithdrawals(merchantId);
-  assert.equal(settled.status, 'completed');
-  assert.match(settled.txHash, /^[0-9a-f]{64}$/);
+  const [held] = await payouts.listWithdrawals(merchantId);
+  assert.equal(held.status, 'processing');
+  assert.equal(held.provider, 'sandbox');
+  assert.equal(await payouts.processPending(), 0, 'a processing withdrawal is not sent again');
 
   const summary = await payouts.getSummary(merchantId);
-  assert.equal(summary.settledUsdt, '117.45');
-  assert.equal(summary.settledCount, 1);
-  assert.equal(summary.openCount, 0);
+  assert.equal(summary.settledUsdt, '0.00');
+  assert.equal(summary.settledCount, 0);
+  assert.equal(summary.openCount, 1);
   assert.deepEqual((await payouts.listLedger(merchantId)).map((e) => e.kind), ['withdrawal_debit', 'topup']);
 });
 
