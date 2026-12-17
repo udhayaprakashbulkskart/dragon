@@ -467,16 +467,6 @@
     }
   }
 
-  async function topUp() {
-    try {
-      await api('POST', '/api/topup', { amountInr: 10000 });
-      toast('Added ₹10,000 to the sandbox balance');
-      await refreshLists();
-    } catch (err) {
-      toast(err.message);
-    }
-  }
-
   // ----- auth -----
 
   async function login(event) {
@@ -515,8 +505,6 @@
     state.config = await api('GET', '/api/config');
     state.maxInr = state.config.limits.maxInr;
     setText('ttl-1', String(state.config.quoteTtlSeconds));
-    $('sandbox-banner').hidden = !state.config.sandbox;
-    $('topup-btn').hidden = !state.config.sandbox;
     $('logout-btn').hidden = !state.config.loginRequired;
     renderNetworks();
     renderChips();
@@ -546,7 +534,6 @@
   $('quote-form').addEventListener('submit', requestQuote);
   $('confirm-btn').addEventListener('click', confirmWithdrawal);
   $('cancel-quote-btn').addEventListener('click', clearQuote);
-  $('topup-btn').addEventListener('click', topUp);
   $('amount').addEventListener('input', clearQuote);
   $('address').addEventListener('input', () => {
     updateAddressHint();

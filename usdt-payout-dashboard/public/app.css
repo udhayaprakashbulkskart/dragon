@@ -64,15 +64,6 @@ p { margin: 0; }
   white-space: nowrap;
 }
 
-.sandbox-banner {
-  background: #fff4d6;
-  color: #6b4200;
-  text-align: center;
-  padding: 8px 12px;
-  font-size: 13px;
-  border-bottom: 1px solid #f1d78a;
-}
-
 /* ---------- Brand ---------- */
 
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: -0.01em; }
